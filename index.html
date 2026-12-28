@@ -1,0 +1,431 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IRA ShadowBox Studio</title>
+<style>
+:root{--bg:#0e1626;--card:#172338;--line:#2a3b59;--text:#e8eef7;--mute:#93a4c0;--acc:#ffc75f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+header{padding:12px 16px 4px;font-size:18px;font-weight:700}header span{color:var(--acc)}
+#bar{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:8px 16px}
+#bar>div{display:flex;flex-wrap:wrap;gap:8px}#nav{margin-bottom:8px}#bar .sp{flex:1}
+button,.btn,select,input,textarea{font:inherit;color:var(--text);background:#21314d;border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+button,.btn,summary{cursor:pointer}button:hover:not(:disabled),.btn:hover{border-color:var(--acc)}button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:2px solid var(--acc)}
+#nav button{border-radius:20px}button.on,.primary,[aria-pressed=true]{background:var(--acc);color:#1a1405;border-color:var(--acc);font-weight:600}
+main{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;padding:14px 16px;align-items:start}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.row{display:grid;grid-template-columns:1fr 150px;gap:10px;align-items:center;margin:8px 0}
+.ctl{display:flex;align-items:center;gap:6px;min-width:0}.ctl input,.ctl select,.ctl textarea{width:100%;min-width:0}
+.ctl input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}.unit{width:26px;flex:none;color:var(--mute);font-size:12px}
+.row.wide{grid-template-columns:1fr;gap:4px}summary{margin-top:14px;color:var(--acc)}
+canvas{display:block;width:100%;border-radius:10px;touch-action:none}
+#walls{background:#f3ead8;max-width:640px;margin:10px auto 0}#flat{background:#f3ead8;max-width:640px;margin:auto}#view{background:radial-gradient(#223557,#111b2e);max-width:640px;margin:auto;cursor:grab}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}.tools input{flex:1;accent-color:var(--acc)}
+#info{margin-top:10px;color:var(--mute);text-align:center}
+#msg div{margin-top:8px;padding:7px 10px;border-radius:8px;background:#21314d;border-left:4px solid var(--acc)}#msg .e{border-color:#ff5c7a}#msg .o{border-color:#3ecf8e}
+[hidden]{display:none!important}
+@media(max-width:760px){main{display:flex;flex-direction:column;align-items:stretch;padding:8px}#set{order:1}#bar{padding:8px}#bar>div{gap:6px}#bar .sp{display:none}}
+</style>
+<header>IRA <span>ShadowBox</span> Studio</header>
+<div id="bar"><div id="nav"></div><div><button id="back">← Back</button><button id="next" class="primary">Next →</button><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button><span class="sp"></span><button id="reset">Reset step</button><button id="save">Save project</button><label class="btn">Load project<input type="file" id="load" accept=".json" hidden></label></div></div>
+<main>
+<section class="card" id="set"><div id="fields"></div><div id="msg" aria-live="polite"></div></section>
+<section class="card">
+<canvas id="flat" width="600" height="600"></canvas>
+<div id="wallbox"><canvas id="wall"></canvas><div class="tools"><button id="small">− Shrink</button><button id="big">+ Enlarge</button><button id="lamp" aria-pressed="true">Light on</button><button id="tape" aria-pressed="false">Tape measure</button></div></div>
+<div id="viewbox"><canvas id="view" width="600" height="600"></canvas><div class="tools">Explode <input type="range" id="explode" min="0" max="100" value="0" aria-label="Explode parts"></div><canvas id="walls" width="600" height="600"></canvas></div>
+<div id="info"></div>
+</section>
+</main>
+<script id="core">
+// Box coordinates: walls start at z=0, wall plane z=-f, light (0,0,L).
+const TH=.499;
+function derive(p){const a=p.W/2,batt=p.batt!='none',g1=1+1.6+2*p.fit,f=batt?g1+p.bh+p.floor:Math.max(p.floor,6),L=p.L-f,z0=L*p.T/(a+p.T),B=z0+p.grip,R1=a+p.T+p.fit,Ro=R1+p.lip,H=p.grip+1;
+ // battery pocket half sizes, slide groove half width, keyhole position
+ const px=batt?p.bw/2+.4:0,py=batt?p.bl/2+.4:0,cw=batt?px+1.5:0,kx=Math.max(cw+6,Ro*.55),ky=Math.min(Ro*.2,Ro-14);
+ return {a,batt,g1,f,L,z0,B,R1,Ro,H,px,py,cw,kx,ky,zt:Math.max(p.D,p.D-(L-p.D)*p.T/a),F:Ro*p.L/Math.max(1,p.L-f-H)}}
+function world(k,u,a){return [[a,u],[-a,-u],[-u,a],[u,-a]][k]}
+function near(q,w,h){const i=q%w,r=[];if(i)r.push(q-1);if(i<w-1)r.push(q+1);if(q>=w)r.push(q-w);if(q<w*(h-1))r.push(q+w);return r}
+function islands(g,w,h,mode,bw){
+ const ok=new Uint8Array(w*h),grow=s=>{const st=[s];ok[s]=1;while(st.length)for(const n of near(st.pop(),w,h))if(g[n]&&!ok[n]){ok[n]=1;st.push(n)}};
+ grow(0);let count=0;
+ for(let s=0;s<w*h;s++){if(!g[s]||ok[s])continue;
+  const from=new Int32Array(w*h).fill(-1),Q=[s];from[s]=s;let hit=-1;
+  for(let h0=0;hit<0&&h0<Q.length;h0++)for(const n of near(Q[h0],w,h))if(from[n]<0){from[n]=Q[h0];if(ok[n]){hit=n;break}Q.push(n)}
+  if(mode=='remove'){for(const q of Q)if(g[q]&&!ok[q])g[q]=0;continue}
+  for(let q=hit;q!=from[q];q=from[q])for(let y=0;y<bw;y++)for(let x=0;x<bw;x++){const i=q%w+x,j=(q/w|0)+y;if(i<w&&j<h)g[j*w+i]=1}
+  count++;grow(hit)}
+ return count}
+// Each wall is a smoothed field on the grid corners; the outline is where it crosses TH
+function makeWalls(p,dark){
+ const {a,f,L,z0}=derive(p),c=p.cell,nu=Math.round(p.W/c),nz=Math.round((p.D-z0)/c),du=p.W/nu,dz=(p.D-z0)/nz,walls=[];let bridges=0;
+ const rim=Math.ceil(p.rim/c),top=p.topline?Math.ceil(p.topw/c):0,bw=Math.max(1,Math.round(p.bridge/c)),w=nu+1,h=nz+1;
+ for(let k=0;k<4;k++){const g=new Uint8Array(nu*nz);
+  for(let j=0;j<nz;j++)for(let i=0;i<nu;i++){const z=z0+(j+.5)*dz,t=(L-z)/(L+f),[x,y]=world(k,-a+(i+.5)*du,a);
+   g[j*nu+i]=((p.sideline!==false&&(i<rim||i>=nu-rim))||j<rim||j>=nz-top||(t>0&&dark(x/t,y/t)))?1:0}
+  bridges+=islands(g,nu,nz,p.mode,bw);
+  const raw=new Float32Array(w*h),v=new Float32Array(w*h);
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){let s=0,n=0;for(let y=j-1;y<=j;y++)for(let x=i-1;x<=i;x++)if(x>=0&&y>=0&&x<nu&&y<nz){s+=g[y*nu+x];n++}raw[j*w+i]=s/n}
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){const q=j*w+i;v[q]=raw[q];if(i&&j&&i<nu&&j<nz){let s=0;for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++)s+=raw[q+y*w+x]*(2-Math.abs(x))*(2-Math.abs(y));v[q]=s/16}}
+  // smoothing may loosen tiny necks: reconnect or drop them
+  const mask=Uint8Array.from(v,x=>x>TH?1:0);islands(mask,w,h,p.mode,bw);
+  for(let q=0;q<w*h;q++){if(mask[q]&&v[q]<=TH)v[q]=1;if(!mask[q]&&v[q]>TH)v[q]=0}
+  walls.push(v)}
+ return {walls,nu,nz,du,dz,z0,L,f,bridges}}
+// Marching squares, extruded to the wall thickness
+function wallTris(m,p,k){
+ const {nu,nz,L}=m,g=m.walls[k],a=p.W/2,T=[],w=nu+1;
+ const at=([i,j],d)=>{const f=1+d*p.T/a;return [(-a+i*m.du)*f,L-(L-m.z0-j*m.dz)*f,d*p.T]};
+ const quad=(A,B,C,D)=>T.push([A,B,C],[A,C,D]);
+ const side=(P,Q)=>quad(at(P,0),at(Q,0),at(Q,1),at(P,1));
+ const emit=pts=>{for(let n=1;n<pts.length-1;n++){const [A,B,C]=[pts[0],pts[n],pts[n+1]];T.push([at(A,0),at(C,0),at(B,0)],[at(A,1),at(B,1),at(C,1)])}
+  pts.forEach((P,n)=>{const Q=pts[(n+1)%pts.length];
+   const onEdge=(P[0]==0&&Q[0]==0)||(P[0]==nu&&Q[0]==nu)||(P[1]==0&&Q[1]==0)||(P[1]==nz&&Q[1]==nz);
+   if(onEdge||(P[2]&&Q[2]))side(P,Q)})};
+ for(let j=0;j<nz;j++)for(let i=0;i<nu;i++){
+  const C=[[i,j],[i+1,j],[i+1,j+1],[i,j+1]],V=C.map(([x,y])=>g[y*w+x]),S=V.map(x=>x>TH);
+  if(!S.includes(true))continue;
+  const cross=e=>{const A=(e),B=(e+1)%4,lo=e<2?A:B,hi=e<2?B:A,t=Math.max(.05,Math.min(.95,(TH-V[lo])/(V[hi]-V[lo])));return [C[lo][0]+(C[hi][0]-C[lo][0])*t,C[lo][1]+(C[hi][1]-C[lo][1])*t,1]};
+  if(S[0]==S[2]&&S[1]==S[3]&&S[0]!=S[1]){for(let n=0;n<4;n++)if(S[n])emit([cross((n+3)%4),C[n],cross(n)]);continue}
+  const pts=[];for(let n=0;n<4;n++){if(S[n])pts.push(C[n]);if(S[n]!=S[(n+1)%4])pts.push(cross(n))}emit(pts)}
+ return T}
+// Corner points of thin regions (narrower than about 1.2 mm)
+function thinSpots(m,k){const w=m.nu+1,h=m.nz+1,r=Math.max(1,Math.round(.6/m.du)),g=m.walls[k],S=Uint8Array.from(g,x=>x>TH?1:0),off=[];
+ for(let y=-r;y<=r;y++)for(let x=-r;x<=r;x++)if(x*x+y*y<=r*r)off.push([x,y]);
+ const E=new Uint8Array(w*h),O=new Uint8Array(w*h);
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++)E[j*w+i]=off.every(([x,y])=>{const X=i+x,Y=j+y;return X<0||Y<0||X>=w||Y>=h||S[Y*w+X]})?1:0;
+ for(let j=0;j<h;j++)for(let i=0;i<w;i++)if(E[j*w+i])for(const [x,y] of off){const X=i+x,Y=j+y;if(X>=0&&Y>=0&&X<w&&Y<h)O[Y*w+X]=1}
+ const seen=new Uint8Array(w*h),spots=[];
+ for(let q=0;q<w*h;q++){if(!S[q]||O[q]||seen[q])continue;const st=[q],set=[];seen[q]=1;
+  while(st.length){const c=st.pop(),i=c%w,j=c/w|0;set.push(c);for(let y=-1;y<=1;y++)for(let x=-1;x<=1;x++){const X=i+x,Y=j+y,n=Y*w+X;if(X>=0&&Y>=0&&X<w&&Y<h&&S[n]&&!O[n]&&!seen[n]){seen[n]=1;st.push(n)}}}
+  if(set.length>=5)spots.push(set)}
+ return spots}
+// Watertight solid from boxes [x1,x2,y1,y2,z1,z2,add]; later boxes win
+function solid(ops){const axis=n=>[...new Set(ops.flatMap(o=>[o[n],o[n+1]]).map(v=>Math.round(v*1e4)/1e4))].sort((a,b)=>a-b),X=axis(0),Y=axis(2),Z=axis(4),T=[];
+ const full=(i,j,k)=>{if(i<0||j<0||k<0||i>=X.length-1||j>=Y.length-1||k>=Z.length-1)return false;const x=(X[i]+X[i+1])/2,y=(Y[j]+Y[j+1])/2,z=(Z[k]+Z[k+1])/2;let r=false;for(const o of ops)if(x>o[0]&&x<o[1]&&y>o[2]&&y<o[3]&&z>o[4]&&z<o[5])r=!!o[6];return r};
+ const quad=(A,B,C,D,rev)=>rev?T.push([A,C,B],[A,D,C]):T.push([A,B,C],[A,C,D]);
+ for(let i=0;i<X.length-1;i++)for(let j=0;j<Y.length-1;j++)for(let k=0;k<Z.length-1;k++){if(!full(i,j,k))continue;const x=X[i],x2=X[i+1],y=Y[j],y2=Y[j+1],z=Z[k],z2=Z[k+1];
+  for(const [s,v] of [[-1,x],[1,x2]])if(!full(i+s,j,k))quad([v,y,z],[v,y2,z],[v,y2,z2],[v,y,z2],s<0);
+  for(const [s,v] of [[-1,y],[1,y2]])if(!full(i,j+s,k))quad([x,v,z],[x,v,z2],[x2,v,z2],[x2,v,z],s<0);
+  for(const [s,v] of [[-1,z],[1,z2]])if(!full(i,j,k+s))quad([x,y,v],[x2,y,v],[x2,y2,v],[x,y2,v],s<0)}
+ return T}
+const sq=(r,z1,z2,add)=>[-r,r,-r,r,z1,z2,add];
+// LED seat: [pocket side, pocket depth, leg hole, light height above the pole top]
+const ledSeat=p=>p.led=='3'?[3.9,2,2.6,2]:p.led=='board'?[p.board+.2,2,p.wire,1]:[5.9,3,3.5,3];
+// Sweep a closed [half width, z] profile around a square (top frame and fit test)
+function loft(P){const T=[],C=[[1,1],[-1,1],[-1,-1],[1,-1]];
+ for(let n=0;n<4;n++)P.forEach((A,e)=>{const B=P[(e+1)%P.length],pt=(c,[r,z])=>[C[c%4][0]*r,C[c%4][1]*r,z],a=pt(n,A),b=pt(n+1,A),c=pt(n+1,B),d=pt(n,B);T.push([a,b,c],[a,c,d])});return T}
+function frames(p){const {a,batt,g1,f,L,B,R1,Ro,H,zt,px,py,cw,kx,ky}=derive(p),g=p.grip,i=a-p.fit,I=i-p.lip,sp=(p.pole+p.wire)/4,P=p.pole/2,[ls,ld,leg,above]=ledSeat(p),top=L-above,back=-f;
+ const base=[sq(Ro,back,H,1),sq(R1,0,H,0),sq(i,0,B,1),sq(sp+p.fit,B-g,B,0),sq(p.wire/2,back,B,0),
+  [-2,2,-Ro,batt?-py:0,back,back+(batt?g1+4:3),0]];
+ if(batt)base.push([-px,px,-py,Ro,back,back+1,0],[-cw,cw,-py-1.5,Ro,back+1,back+g1,0],[-px,px,-py,py,back+g1,back+g1+p.bh,0]);
+ for(const x of [-kx,kx])base.push([x-4,x+4,ky-4,ky+4,back,back+1.6,0],[x-2,x+2,ky,ky+10,back,back+1.6,0],[x-4.5,x+4.5,ky-4.5,ky+11,back+1.6,back+4.5,0]);
+ return {base:solid(base),
+  pole:solid([sq(P,B,top,1),sq(sp,B-g+.3,B,1),sq(Math.min(p.wire,leg)/2,B-g,top,0),sq(ls/2,top-ld,top,0)]),
+  // sliding battery cap: pushed down from the top edge, gravity keeps it seated
+  lid:batt?solid([[-cw+p.fit,cw-p.fit,-py-1.5+p.fit,Ro,back+1+p.fit,back+1+p.fit+1.6,1],[-Math.min(8,px-1),Math.min(8,px-1),Ro-4,Ro-2.5,back,back+1+p.fit,1]]):null,
+  cap:p.topframe?loft([[I,zt-g],[i,zt-g],[i,zt],[R1,zt],[R1,zt-g],[Ro,zt-g],[Ro,zt+p.floor],[I,zt+p.floor]]):null}}
+function assembled(m,p){const a=p.W/2,out=[];
+ for(let k=0;k<4;k++){const n=world(k,0,1);out.push({kind:'wall',dir:[n[0],n[1],0],T:wallTris(m,p,k).map(t=>t.map(([u,z,d])=>{const [x,y]=world(k,u,a+d);return [x,y,z]}))})}
+ const F=frames(p);out.push({kind:'base',dir:[0,0,-.6],T:F.base},{kind:'pole',dir:[0,0,.6],T:F.pole});
+ if(F.lid)out.push({kind:'lid',dir:[0,.7,-1.4],T:F.lid});if(F.cap)out.push({kind:'cap',dir:[0,0,1.6],T:F.cap});return out}
+// Arrange parts on as many printer plates as needed, each part resting on z=0
+function pack(list,bedW,bedH){const items=list.map(T=>{const box=S=>{const lo=[1e9,1e9,1e9],hi=[-1e9,-1e9,-1e9];for(const t of S)for(const v of t)for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],v[i]);hi[i]=Math.max(hi[i],v[i])}return {S,lo,w:hi[0]-lo[0],h:hi[1]-lo[1]}};
+  let b=box(T);if((b.w>bedW||b.h>bedH)&&b.h<=bedW&&b.w<=bedH)b=box(T.map(t=>t.map(([x,y,z])=>[-y,x,z])));return b}).sort((a,b)=>b.h-a.h);
+ const plates=[],tooBig=[];
+ for(const it of items){if(it.w>bedW||it.h>bedH)tooBig.push([it.w,it.h]);let spot;
+  for(const pl of plates){for(const r of pl.rows)if(r.x+it.w<=bedW&&it.h<=r.h){spot={pl,r};break}
+   if(!spot&&pl.y+it.h<=bedH&&it.w<=bedW){const r={x:0,y:pl.y,h:it.h};pl.rows.push(r);pl.y+=it.h+4;spot={pl,r}}if(spot)break}
+  if(!spot){const r={x:0,y:0,h:it.h},pl={rows:[r],y:it.h+4,parts:[]};plates.push(pl);spot={pl,r}}
+  const ox=spot.r.x-it.lo[0],oy=spot.r.y-it.lo[1];spot.r.x+=it.w+4;
+  spot.pl.parts.push(it.S.map(t=>t.map(v=>[v[0]+ox,v[1]+oy,v[2]-it.lo[2]])))}
+ return {plates:plates.map(p=>p.parts),parts:plates.flatMap(p=>p.parts),tooBig}}
+const flip=T=>T.map(t=>t.map(([x,y,z])=>[x,-y,-z]));
+function flatLay(m,p){const F=frames(p),L=[0,1,2,3].map(k=>wallTris(m,p,k));L.push(F.base,flip(F.pole));if(F.lid)L.push(flip(F.lid));if(F.cap)L.push(flip(F.cap));return pack(L,p.bed,p.bedh)}
+// Small press-fit samples: three grooves (tighter, chosen, looser) and one tongue
+function coupon(p){const L=[Math.max(0,p.fit-.07),p.fit,p.fit+.1].map(c=>{const r0=8,r1=r0+p.T+2*c,H=p.grip+1.2;
+  return loft([[r0-p.lip,0],[r1+p.lip,0],[r1+p.lip,H],[r1,H],[r1,1.2],[r0,1.2],[r0,H],[r0-p.lip,H]])});
+ L.push(solid([[0,12,0,14,0,p.T,1]]));return pack(L,p.bed,p.bedh)}
+// Does segment E -> E+d cross the square shell rin..rout, z1..z2?
+function hitShell(E,d,[rin,rout,z1,z2]){
+ for(const r of [rin,rout])for(let ax=0;ax<2;ax++)for(const s of [-r,r]){const t=(s-E[ax])/d[ax];if(t>0&&t<1&&Math.abs(E[1-ax]+t*d[1-ax])<=r){const z=E[2]+t*d[2];if(z>=z1&&z<=z2)return true}}
+ for(const z of [z1,z2]){const t=(z-E[2])/d[2];if(t>0&&t<.999999){const r=Math.max(Math.abs(E[0]+t*d[0]),Math.abs(E[1]+t*d[1]));if(r>=rin&&r<=rout)return true}}
+ return false}
+function solids(p){const {a,f,R1,Ro,H,zt}=derive(p),i=a-p.fit,I=i-p.lip,g=p.grip,s=[[0,Ro,-f,0],[R1,Ro,0,H]];
+ if(p.topframe)s.push([I,i,zt-g,zt],[R1,Ro,zt-g,zt],[I,Ro,zt,zt+p.floor]);return s}
+// Independent forward ray trace: is wall-plane point (x,y,-gap) shadowed by light E?
+function shadowed(m,p,E,x,y,gap,S){
+ const a=p.W/2,d=[x-E[0],y-E[1],-gap-E[2]],tb=(derive(p).B-E[2])/d[2],w=m.nu+1;
+ if(tb>0&&tb<=1&&Math.abs(E[0]+tb*d[0])<a&&Math.abs(E[1]+tb*d[1])<a)return true;
+ for(let k=0;k<4;k++){const n=k<2?d[0]:d[1],t=((k%2?-a:a)-E[k<2?0:1])/n;if(!(t>0&&t<1))continue;
+  const X=E[0]+t*d[0],Y=E[1]+t*d[1],u=[Y,-Y,-X,X][k],fi=(u+a)/m.du,fj=(E[2]+t*d[2]-m.z0)/m.dz;
+  if(!(fi>=0&&fi<=m.nu&&fj>=0&&fj<=m.nz))continue;const i=Math.min(m.nu-1,fi|0),j=Math.min(m.nz-1,fj|0),s=fi-i,r=fj-j,g=m.walls[k],q=j*w+i;
+  if((g[q]*(1-s)+g[q+1]*s)*(1-r)+(g[q+w]*(1-s)+g[q+w+1]*s)*r>TH)return true}
+ return (S||solids(p)).some(s=>hitShell(E,d,s))}
+function badEdges(T){const E=new Map();for(const t of T){const K=t.map(v=>v.map(c=>(Math.abs(c)<5e-5?0:c).toFixed(4)).join());for(let i=0;i<3;i++){const e=K[i]+'|'+K[(i+1)%3];E.set(e,(E.get(e)||0)+1)}}
+ let n=0;for(const [e,c] of E){const[a,b]=e.split('|');if(c!=1||E.get(b+'|'+a)!=1)n++}return n}
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const STEPS=['Design','Wall','Box','Print'];
+const FONTS={sans:'system-ui,sans-serif',serif:'Georgia,serif',mono:'monospace',script:'cursive',poster:'Impact,sans-serif'};
+// key, step, label, default, unit, extra (m: under "More settings", c: choices)
+const F=[
+ ['source',1,'Artwork from','image','',{c:[['image','Image'],['text','Text'],['both','Image + text']]}],
+ ['file',1,'Image file','file'],
+ ['fit_',1,'Fit image','button'],
+ ['text',1,'Your text','HELLO','',{area:1}],
+ ['font',1,'Font','sans','',{c:[...Object.keys(FONTS).map(k=>[k,k[0].toUpperCase()+k.slice(1)]),['custom','My font file']]}],
+ ['fontfile',1,'Font file (.ttf, .otf, .woff)','file','',{accept:'.ttf,.otf,.woff,.woff2'}],
+ ['tsize',1,'Letter height',12,'%'],['curve',1,'Curve text',0,'%'],
+ ['text2',1,'Second text','','',{area:1}],
+ ['tsize2',1,'Second height',8,'%'],['curve2',1,'Second curve',0,'%'],
+ ['frame',1,'Border','none','',{c:[['none','None'],['circle','Circle'],['square','Square'],['round','Rounded'],['hex','Hexagon']]}],['fwidth',1,'Border width',3,'%'],
+ ['th',1,'Threshold',128,''],['inv',1,'Invert',false],
+ ['zoom',1,'Image zoom',100,'%'],
+ ['ty',1,'Text up / down',-30,'%',{m:1}],['ty2',1,'Second up / down',30,'%',{m:1}],['tx2',1,'Second left / right',0,'%',{m:1}],
+ ['tx',1,'Text left / right',0,'%',{m:1}],['trot',1,'Rotate text',0,'°',{m:1}],['bold',1,'Bold text',true,'',{m:1}],
+ ['tink',1,'Text casts','dark','',{m:1,c:[['dark','Shadow'],['light','Light']]}],
+ ['sx',1,'Image left / right',0,'%',{m:1}],['sy',1,'Image up / down',0,'%',{m:1}],['rot',1,'Rotate image',0,'°',{m:1}],['flip',1,'Mirror image',false,'',{m:1}],
+ ['bright',1,'Brightness',100,'%',{m:1}],['contrast',1,'Contrast',100,'%',{m:1}],
+ ['S',2,'Shadow width',30,'cm'],['rx',2,'Centre from left',75,'cm'],['ry',2,'Centre from floor',60,'cm'],
+ ['rw',2,'Wall width',150,'cm'],['rh',2,'Wall height',120,'cm'],
+ ['auto',3,'Auto box size',true],['W',3,'Box width = height',80,'mm'],['D',3,'Box depth',70,'mm'],['L',3,'LED from wall',75,'mm'],
+ ['batt',3,'Battery holder','3aaa','',{c:[['3aaa','3 × AAA'],['3aa','3 × AA'],['18650','1 × 18650'],['custom','Custom size'],['none','No battery']]}],
+ ['bl',3,'Holder length',52,'mm'],['bw',3,'Holder width',36,'mm'],['bh',3,'Holder height',14,'mm'],
+ ['led',3,'LED type','5','',{c:[['5','5 mm LED'],['3','3 mm LED'],['board','LED board']]}],['board',3,'Board side',10,'mm'],
+ ['sideline',3,'Keep side lines',true],['topline',3,'Keep upper line',true],['fit',3,'Joint clearance',.15,'mm'],
+ ['topw',3,'Upper line width',2,'mm',{m:1}],['rim',3,'Side line width',2,'mm',{m:1}],['T',3,'Wall thickness',2,'mm',{m:1}],
+ ['topframe',3,'Top frame',true,'',{m:1}],['grip',3,'Grip depth',3,'mm',{m:1}],['lip',3,'Frame lip',1.6,'mm',{m:1}],['floor',3,'Frame floor',1.6,'mm',{m:1}],
+ ['pole',3,'LED pole diameter',12,'mm',{m:1}],['wire',3,'Wire hole',5,'mm',{m:1}],
+ ['mode',3,'Loose pieces','bridge','',{m:1,c:[['bridge','Add bridges'],['remove','Remove']]}],['bridge',3,'Bridge width',1.6,'mm',{m:1}],['cell',3,'Cut detail',.5,'mm',{m:1}],
+ ['bed',4,'Printer bed width',220,'mm'],['bedh',4,'Printer bed depth',220,'mm']];
+function row([k,,n,v,u,o={}]){let c;
+ if(v==='button')return `<div class="row wide" data-k="${k}"><button id="${k}">${n}</button></div>`;
+ if(v==='file')c=`<input id="${k}" type="file" accept="${o.accept||'image/*'}">`;
+ else if(o.c)c=`<select id="${k}">${o.c.map(([a,b])=>`<option value="${a}">${b}</option>`).join('')}</select>`;
+ else if(o.area)c=`<textarea id="${k}" rows="2" maxlength="120">${v}</textarea>`;
+ else if(typeof v=='boolean')c=`<input id="${k}" type="checkbox"${v?' checked':''}>`;
+ else c=`<input id="${k}" type="number" step="any" value="${v}"><span class="unit">${u}</span>`;
+ return `<div class="row ${o.area||v==='file'?'wide':''}" data-k="${k}"><label for="${k}">${n}</label><div class="ctl">${c}</div></div>`}
+$('fields').innerHTML=STEPS.map((s,i)=>{const a=F.filter(d=>d[1]==i+1),more=a.filter(d=>d[5]?.m);
+ return `<div data-step="${i+1}">${a.filter(d=>!d[5]?.m).map(row).join('')}${more.length?`<details><summary>More settings</summary>${more.map(row).join('')}</details>`:''}</div>`}).join('');
+let hits=[],box,boxImg,past=[],at=-1,busy=false,fontSrc=null,fontName=null,fontNo=0,p={},src=null,img=null,step=1,dark,m,rk,gk,model=[],yaw=.6,pitch=.95,zoom=1,timer,lamp=true,tape=false,line=null,grab=null,art,artKey;
+function setField(k,v){const e=$(k);if(!e||e.type=='file')return;if(e.type=='checkbox')e.checked=v;else e.value=v}
+// Box width follows the shadow (limited by the printer bed, at least big enough for the battery)
+function autoSize(S,o){const edge=o.T+o.fit+o.lip,max=Math.min(300,o.bed-2*edge-2,o.bedh-2*edge-2);
+ const d0=derive({...o,W:80,L:100,D:50}),need=d0.batt?2*(Math.max(d0.cw+12,d0.py+4)-edge):40;
+ const W=Math.floor(Math.max(40,Math.min(max,Math.max(need,60,Math.round(S*.27/5)*5)))),f=d0.f,L=Math.round(W*.94+f-o.floor),D=Math.min(Math.ceil(L-f-L*W/S+.2*W),Math.floor(L-f-3));return {W,L,D}}
+function read(){F.forEach(([k,,,v])=>{if(v!=='file'&&v!=='button'){const e=$(k);p[k]=typeof v=='boolean'?e.checked:typeof v=='number'?+e.value:e.value}});
+ p.S*=10;p.joints=true;
+ if(p.auto&&p.S>=100&&p.S<=5000){const a=autoSize(p.S,p);Object.assign(p,a);for(const k in a)setField(k,a[k])}}
+function target(){const n=600,c=document.createElement('canvas');c.width=c.height=n;const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,n,n);
+ if(p.source!='text'){x.save();x.filter=`brightness(${p.bright}%) contrast(${p.contrast}%)`;x.translate(n/2+p.sx*n/100,n/2-p.sy*n/100);x.rotate(p.rot*Math.PI/180);x.scale((p.flip?-1:1)*p.zoom/100,p.zoom/100);
+  if(img){const f=n/Math.max(img.width,img.height);x.drawImage(img,-img.width*f/2,-img.height*f/2,img.width*f,img.height*f)}
+  else{x.lineWidth=40;x.beginPath();x.arc(0,0,220,0,7);x.stroke();x.beginPath();for(let i=0;i<10;i++){const r=i%2?70:170,t=i*Math.PI/5;x.lineTo(r*Math.sin(t),-r*Math.cos(t))}x.fill()}
+  x.restore()}
+ hits=[];
+ if(p.source!='image'){const family=p.font=='custom'?(fontName||'sans-serif'):FONTS[p.font];
+  const write=(text,height,dx,dy,curve,kx,ky)=>{if(!text.trim())return;const lines=text.split('\n');let size=n*Math.max(1,height)/100;const font=()=>x.font=`${p.bold?'bold ':''}${size}px ${family}`;font();
+   let wide=Math.max(...lines.map(t=>x.measureText(t).width));if(wide>n*.96){size*=n*.96/wide;wide=n*.96;font()}
+   x.save();x.translate(n/2+dx*n/100,n/2-dy*n/100);x.rotate(p.trot*Math.PI/180);x.textAlign='center';x.textBaseline='middle';x.fillStyle=p.tink=='dark'?'#000':'#fff';
+   const c=Math.max(-100,Math.min(100,curve))/100;
+   lines.forEach((t,i)=>{const y=(i-(lines.length-1)/2)*size*1.15,w=x.measureText(t).width;
+    if(Math.abs(c)<.02||!w){x.fillText(t,0,y);return}
+    // letters follow an arc: positive curve arches up, negative smiles
+    const R=w/(Math.abs(c)*Math.PI),up=Math.sign(c),mid=R*(1-Math.cos(w/2/R))/2;let at=-w/2;
+    for(const ch of t){const cw=x.measureText(ch).width,a=(at+cw/2)/R;at+=cw;x.save();x.translate(R*Math.sin(a),y+up*(R*(1-Math.cos(a))-mid));x.rotate(up*a);x.fillText(ch,0,0);x.restore()}});
+   x.restore();hits.push({kx,ky,x:dx,y:dy,w:Math.max(8,wide/n*50),h:Math.max(5,lines.length*size*.7/n*100)})};
+  write(p.text,p.tsize,p.tx,p.ty,p.curve,'tx','ty');write(p.text2,p.tsize2,p.tx2,p.ty2,p.curve2,'tx2','ty2')}
+ if(p.frame!='none'){const c=n/2,w=n*Math.max(1,Math.min(10,p.fwidth))/100,R=n*.49-w/2;x.strokeStyle='#000';x.lineWidth=w;x.beginPath();
+  if(p.frame=='circle')x.arc(c,c,R,0,7);else if(p.frame=='square')x.rect(c-R,c-R,2*R,2*R);else if(p.frame=='round')x.roundRect(c-R,c-R,2*R,2*R,n*.1);
+  else{for(let i=0;i<6;i++){const a=i*Math.PI/3;x[i?'lineTo':'moveTo'](c+R*Math.cos(a),c+R*Math.sin(a))}x.closePath()}x.stroke()}
+ const d=x.getImageData(0,0,n,n).data;
+ return (X,Y)=>{const i=Math.floor((X/p.S+.5)*n),j=Math.floor((.5-Y/p.S)*n);if(i<0||j<0||i>=n||j>=n)return false;const q=(j*n+i)*4;return (d[q]*.3+d[q+1]*.59+d[q+2]*.11<p.th)!=p.inv}}
+function errors(){const {a,L,z0,B}=derive(p),e=[],need=(c,t)=>c||e.push(t);
+ need(p.source=='image'||p.text.trim()||p.text2.trim(),'Type some text, or switch to Image.');
+ need(p.S>p.W&&p.S>=100&&p.S<=5000,'Shadow width: 10 to 500 cm, and wider than the box.');need(p.zoom>0,'Zoom must be above 0.');
+ need(p.W>=40&&p.W<=300,'Box width: 40 to 300 mm.');need(p.T>=.8&&p.T<=8,'Wall thickness: 0.8 to 8 mm.');need(p.D>z0+10&&p.D<=300,'Box depth is too small or above 300 mm.');
+ const d=derive(p),[ls,,leg,above]=ledSeat(p),sp=(p.pole+p.wire)/4;
+ need(L-above>B+4&&p.L<=500,'LED must be further from the wall (up to 500 mm), or switch Auto box size on.');
+ need(p.wire>=2.5&&sp-Math.min(p.wire,leg)/2>=.8&&p.pole<a,'LED pole must be at least 3.2 mm wider than the wire hole and fit the box.');
+ need(ls/2<=p.pole/2-.8,'The LED seat needs a wider pole (More settings).');
+ need(!d.batt||(p.bh>=5&&p.bh<=30&&p.bl>=20&&p.bw>=14),'Battery holder: height 5 to 30 mm, length from 20 mm, width from 14 mm.');
+ need(d.kx+5<=d.Ro&&(!d.batt||d.py+2<=d.Ro),'The box is too small for this battery holder and the wall keyholes. Make the box wider.');
+ need(p.rim>=1&&p.rim<a/4,'Side line width: at least 1 mm.');need(p.topw>=.6&&p.topw<=10,'Upper line width: 0.6 to 10 mm.');
+ need(p.fit>=0&&p.fit<=.6,'Joint clearance: 0 to 0.6 mm.');need(p.grip>=1.5&&p.grip<=8&&p.lip>=.8&&p.lip<=5&&p.floor>=.8&&p.floor<=5,'Grip 1.5 to 8 mm, lip and floor 0.8 to 5 mm.');
+ need(p.cell>=.3&&p.cell<=1.5&&p.bridge>=.8&&p.bridge<=5,'Cut detail 0.3 to 1.5 mm, bridge 0.8 to 5 mm.');
+ return e}
+const keyOf=list=>JSON.stringify(list.map(k=>p[k]));
+function compute(){read();const r=JSON.stringify([src&&src.length,src&&src.slice(-60),fontName])+keyOf(['curve','text2','tsize2','tx2','ty2','curve2','frame','fwidth','source','text','font','bold','tsize','tx','ty','trot','tink','bright','contrast','th','inv','flip','S','zoom','sx','sy','rot']);
+ if(r!=rk){dark=target();rk=r}}
+// Walls are only built for the Box and Print steps
+function build(){const g=rk+keyOf(['W','D','T','L','rim','sideline','topline','topw','topframe','fit','grip','lip','floor','bridge','cell','mode','pole','wire','batt','bl','bw','bh','led','board']);
+ if(g!=gk){gk=g;if(errors().length){m=null;model=[]}else{m=makeWalls(p,dark);model=assembled(makeWalls({...p,cell:1.5},dark),p)}}}
+function paintDesign(){const c=$('flat').getContext('2d');c.clearRect(0,0,600,600);c.fillStyle='#111';
+ for(let j=0;j<300;j++)for(let i=0;i<300;i++)if(dark(((i+.5)/300-.5)*p.S,(.5-(j+.5)/300)*p.S))c.fillRect(2*i,2*j,2,2);
+ const h=derive(p).F/p.S*600;c.setLineDash([8,6]);c.strokeStyle='#e8890c';c.lineWidth=2;c.strokeRect(300-h,300-h,2*h,2*h);c.setLineDash([])}
+function paintPrinted(){const c=$('flat').getContext('2d');c.clearRect(0,0,600,600);const {L,f,F:fp}=derive(p),E=[0,0,L],S=solids(p);let ok=0,tot=0,extra=0,lost=0;
+ for(let j=0;j<300;j++)for(let i=0;i<300;i++){const X=((i+.5)/300-.5)*p.S,Y=(.5-(j+.5)/300)*p.S,t=dark(X,Y),h=shadowed(m,p,E,X,Y,f,S);
+  if(Math.max(Math.abs(X),Math.abs(Y))>=fp){tot++;ok+=t==h;extra+=h&&!t;lost+=t&&!h}
+  if(t||h){c.fillStyle=t&&h?'#111':t?'#d6336c':'#1971c2';c.fillRect(2*i,2*j,2,2)}}
+ const h=fp/p.S*600;c.fillStyle='#8a94a8';c.fillRect(300-h,300-h,2*h,2*h);
+ return {match:100*ok/tot,blue:100*extra/tot,pink:100*lost/tot}}
+function draw(){const c=$('view').getContext('2d'),{Ro}=derive(p),ex=+$('explode').value/100*p.W*.6,s=zoom*330/Math.max(2*Ro+2*ex,p.D+2.6*ex,30),C=Math.cos(yaw),S=Math.sin(yaw),c2=Math.cos(pitch),s2=Math.sin(pitch),list=[];c.clearRect(0,0,600,600);
+ const HUE={wall:'215 45%',base:'36 70%',cap:'36 85%',pole:'160 40%',lid:'340 55%'};
+ for(const o of model)for(const t of o.T){const v=t.map(([x,y,z])=>{x+=o.dir[0]*ex;y+=o.dir[1]*ex;z+=o.dir[2]*ex;const X=x*C-y*S,Y=x*S+y*C,h=z-p.D/2;return [300+X*s,300-(Y*c2+h*s2)*s,h*c2-Y*s2]});
+   const [A,B,D]=v,u=[B[0]-A[0],B[1]-A[1],(B[2]-A[2])*s],w=[D[0]-A[0],D[1]-A[1],(D[2]-A[2])*s],n=[u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]];
+   list.push([v,(A[2]+B[2]+D[2])/3,35+30*Math.abs(n[2])/(Math.hypot(...n)||1),HUE[o.kind]])}
+ list.sort((a,b)=>a[1]-b[1]);for(const [v,,l,h] of list){c.fillStyle=c.strokeStyle=`hsl(${h} ${l}%)`;c.lineWidth=.5;c.beginPath();v.forEach(q=>c.lineTo(q[0],q[1]));c.closePath();c.fill();c.stroke()}}
+// Wall view: the finished layout on a real wall, lit from the box in the middle
+function artwork(){if(artKey==rk)return art;const n=600,c=document.createElement('canvas');c.width=c.height=n;const x=c.getContext('2d'),im=x.createImageData(n,n);
+ // only the lit parts are painted (warmer towards the edges), so everything else stays as dark as the wall
+ for(let j=0;j<n;j++)for(let i=0;i<n;i++)if(!dark(((i+.5)/n-.5)*p.S,(.5-(j+.5)/n)*p.S)){const r=Math.min(1,Math.hypot(i-n/2,j-n/2)/(n*.7));im.data.set([255-r*40,242-r*66,205-r*92,255],(j*n+i)*4)}
+ x.putImageData(im,0,0);artKey=rk;return art=c}
+function wallMap(){const ww=Math.max(50,p.rw||150),wh=Math.max(50,p.rh||120),cw=$('wall').clientWidth||600;
+ const s=Math.min((cw-52)/ww,Math.max(260,innerHeight-290)/wh),ox=40+(cw-52-ww*s)/2,oy=12;return {ww,wh,s,ox,oy,cw,ch:wh*s+52}}
+function glow(x,cx,cy,r,stops){const g=x.createRadialGradient(cx,cy,0,cx,cy,r);stops.forEach(([at,c])=>g.addColorStop(at,c));x.fillStyle=g;x.fillRect(cx-r,cy-r,2*r,2*r)}
+function drawWall(){const c=$('wall'),{ww,wh,s,ox,oy,cw,ch}=wallMap(),k=devicePixelRatio||1;
+ c.width=cw*k;c.height=ch*k;c.style.height=ch+'px';const x=c.getContext('2d');x.scale(k,k);
+ const W=ww*s,H=wh*s,cx=ox+p.rx*s,cy=oy+H-p.ry*s,side=p.S/10*s,b=Math.max(8,derive(p).Ro/5*s);
+ x.save();x.beginPath();x.rect(ox,oy,W,H);x.clip();x.fillStyle='#14120f';x.fillRect(ox,oy,W,H);
+ // only the design area is lit; the rest of the wall stays dark
+ if(lamp){x.filter=`blur(${Math.min(1.5,(p.S/p.W-1)*.6/10*s)}px)`;x.drawImage(artwork(),cx-side/2,cy-side/2,side,side);x.filter='none'}
+ // the box, seen from the front
+ x.shadowColor=lamp?'#ffdc8a':'transparent';x.shadowBlur=lamp?b*.7:0;x.fillStyle=lamp?'#8a5a24':'#33302c';x.fillRect(cx-b/2,cy-b/2,b,b);x.shadowBlur=0;
+ const i=b*.84;x.fillStyle=lamp?'#ffd47a':'#191816';x.fillRect(cx-i/2,cy-i/2,i,i);
+ if(lamp){x.save();x.beginPath();x.rect(cx-i/2,cy-i/2,i,i);x.clip();glow(x,cx,cy,i*.7,[[0,'#ffffff'],[.2,'#fffbe8'],[.55,'#ffe19a'],[1,'#d8902f']]);x.restore();
+  x.globalCompositeOperation='lighter';glow(x,cx,cy,b*1.1,[[0,'#ffedb866'],[.45,'#ffca6033'],[1,'#ffb03000']]);x.globalCompositeOperation='source-over'}
+ else{x.fillStyle='#777068';x.beginPath();x.arc(cx,cy,Math.max(2,b*.07),0,7);x.fill()}
+ x.restore();
+ x.strokeStyle=x.fillStyle='#cdd8ea';x.lineWidth=1;x.font='11px system-ui';
+ const major=[10,20,50,100,200,500].find(t=>t*s>=34)||1000,minor=major/(major*s/10>=4?10:5);
+ for(let n=0;n*minor<=ww+1e-6;n++){const u=n*minor,X=ox+u*s,big=Math.abs(u/major-Math.round(u/major))<1e-6;x.beginPath();x.moveTo(X,oy+H);x.lineTo(X,oy+H+(big?10:5));x.stroke();if(big){x.textAlign='center';x.fillText(Math.round(u),X,oy+H+22)}}
+ for(let n=0;n*minor<=wh+1e-6;n++){const u=n*minor,Y=oy+H-u*s,big=Math.abs(u/major-Math.round(u/major))<1e-6;x.beginPath();x.moveTo(ox,Y);x.lineTo(ox-(big?10:5),Y);x.stroke();if(big){x.textAlign='right';x.fillText(Math.round(u),ox-12,Y+4)}}
+ x.textAlign='center';x.fillText('cm',ox+W/2,oy+H+36);
+ if(line){const [a,e]=line,X=u=>ox+u*s,Y=u=>oy+H-u*s,t=Math.hypot(e[0]-a[0],e[1]-a[1]).toFixed(1)+' cm';
+  x.strokeStyle='#ff4d85';x.lineWidth=2;x.beginPath();x.moveTo(X(a[0]),Y(a[1]));x.lineTo(X(e[0]),Y(e[1]));x.stroke();
+  x.font='bold 13px system-ui';const mx=X((a[0]+e[0])/2),my=Y((a[1]+e[1])/2),tw=x.measureText(t).width+12;x.fillStyle='#111c30';x.fillRect(mx-tw/2,my-24,tw,19);x.fillStyle='#fff';x.fillText(t,mx,my-10)}}
+function say(list){$('msg').replaceChildren(...list.map(([k,t])=>{const d=document.createElement('div');d.className=k;d.textContent=t;return d}))}
+// Bounding box of the picture's content, in units of the fitted image (0 = centre)
+function contentBox(){if(boxImg===img)return box;const n=200,c=document.createElement('canvas');c.width=c.height=n;const x=c.getContext('2d'),f=n/Math.max(img.width,img.height),w=img.width*f,h=img.height*f;
+ x.drawImage(img,(n-w)/2,(n-h)/2,w,h);const d=x.getImageData(0,0,n,n).data,x0=Math.ceil((n-w)/2),y0=Math.ceil((n-h)/2),x1=Math.floor((n+w)/2)-1,y1=Math.floor((n+h)/2)-1,at=(i,j)=>{const q=(j*n+i)*4;return d[q]*.3+d[q+1]*.59+d[q+2]*.11},bg=at(x0,y0);
+ let a=1e9,b=1e9,e=-1,g=-1;for(let j=y0;j<=y1;j++)for(let i=x0;i<=x1;i++)if(Math.abs(at(i,j)-bg)>60){a=Math.min(a,i);e=Math.max(e,i+1);b=Math.min(b,j);g=Math.max(g,j+1)}
+ boxImg=img;return box=e<0?[-w/n/2,-h/n/2,w/n/2,h/n/2]:[a/n-.5,b/n-.5,e/n-.5,g/n-.5]}
+// Corners of that box after mirror and rotation
+function corners(){const [a,b,e,g]=contentBox(),t=p.rot*Math.PI/180,f=p.flip?-1:1;return [[a,b],[e,b],[e,g],[a,g]].map(([u,v])=>[f*u*Math.cos(t)-v*Math.sin(t),f*u*Math.sin(t)+v*Math.cos(t)])}
+function fitImage(){if(!img)return say([['w','Choose an image first.']]);read();const c=corners(),xs=c.map(q=>q[0]),ys=c.map(q=>q[1]),w=Math.max(...xs)-Math.min(...xs),h=Math.max(...ys)-Math.min(...ys),z=(p.frame=='none'?.94:p.frame=='circle'?.62:.82)/Math.max(w,h);
+ setField('zoom',Math.round(z*100));setField('sx',Math.round(-(Math.max(...xs)+Math.min(...xs))/2*z*1000)/10);setField('sy',Math.round((Math.max(...ys)+Math.min(...ys))/2*z*1000)/10);show()}
+function cut(){if(p.source=='text'||!img)return false;const z=p.zoom/100;return corners().some(([u,v])=>Math.abs(p.sx/100+u*z)>.505||Math.abs(p.sy/100-v*z)>.505)}
+const boxText=()=>`Box ${p.W} × ${p.W} mm, ${Math.round(derive(p).zt+derive(p).f+p.floor)} mm deep, LED ${p.L} mm from wall`;
+// Flat view of the four walls with thin spots in red
+function paintWalls(){const c=$('walls').getContext('2d');c.clearRect(0,0,600,600);if(!m)return 0;const w=m.nu+1,s=280/Math.max(m.nu,m.nz);let count=0;c.font='13px system-ui';c.textAlign='center';
+ m.walls.forEach((g,k)=>{const ox=(k%2)*300+(300-m.nu*s)/2,oy=(k>>1)*300+(280-m.nz*s)/2,at=q=>[ox+(q%w)*s,oy+(m.nz-(q/w|0))*s];
+  c.fillStyle='#14233b';g.forEach((v,q)=>{if(v>TH){const [x,y]=at(q);c.fillRect(x-s/2,y-s/2,s+.5,s+.5)}});
+  const spots=thinSpots(m,k);count+=spots.length;c.fillStyle='#e0245e';for(const set of spots)for(const q of set){const [x,y]=at(q);c.fillRect(x-Math.max(2,s),y-Math.max(2,s),Math.max(4,2*s),Math.max(4,2*s))}
+  c.fillStyle='#14233b';c.fillText(['Right','Left','Top','Bottom'][k],ox+m.nu*s/2,oy+m.nz*s+16)});
+ return count}
+function show(){compute();if(step>2)build();
+ document.querySelectorAll('[data-step]').forEach(d=>d.hidden=+d.dataset.step!=step);
+ const hide=(k,c)=>document.querySelector(`[data-k="${k}"]`).hidden=c;
+ for(const k of ['text','font','tsize','curve','text2','ty','tx','ty2','tx2','trot','bold','tink'])hide(k,p.source=='image');
+ for(const k of ['tsize2','curve2'])hide(k,p.source=='image'||!p.text2.trim());hide('fontfile',p.source=='image'||p.font!='custom');hide('fwidth',p.frame=='none');
+ for(const k of ['file','fit_','zoom','sx','sy','rot','flip','bright','contrast'])hide(k,p.source=='text');
+ for(const k of ['W','D','L'])hide(k,p.auto);
+ for(const k of ['bl','bw','bh'])hide(k,p.batt=='none');hide('board',p.led!='board');
+ $('nav').innerHTML=STEPS.map((s,i)=>`<button data-go="${i+1}" class="${i+1==step?'on':''}">${i+1}. ${s}</button>`).join('');
+ $('back').disabled=step==1;$('next').disabled=step==4;
+ $('flat').hidden=!(step==1||step==4);$('wallbox').hidden=step!=2;$('viewbox').hidden=step!=3;$('info').textContent='';
+ const e=errors(),msg=e.map(t=>['e',t]);
+ if(p.source!='image'&&p.font=='custom'&&!fontName&&step==1)msg.push(['w','Choose your font file. Sans is shown until then.']);
+ if(cut()&&step<3)msg.push(['w','The image is cut at the edge. Lower Image zoom in Design.']);
+ if(step==1){paintDesign();$('info').textContent='Drag the image or text to move it. The box hides the dashed square.'}
+ if(step==2){drawWall();$('info').textContent=tape?'Drag on the wall to measure.':`Drag to move. ${boxText()}.`;
+  const h=p.S/20;if(p.rx-h<0||p.rx+h>p.rw||p.ry-h<0||p.ry+h>p.rh)msg.push(['w','The shadow runs off the wall.'])}
+ if(step==3){draw();const thin=paintWalls();$('info').textContent=boxText();
+  if(thin)msg.push(['w',`${thin} thin spot${thin>1?'s':''} under about 1.2 mm, marked red. Raise Bridge width or enlarge the design.`])}
+ if(step==4){plates=[];if(m){const score=paintPrinted(),lay=flatLay(m,p),bad=lay.parts.reduce((n,T)=>n+badEdges(T),0);
+    if(bad)msg.push(['e',`Mesh has ${bad} open edges.`]);
+    if(lay.tooBig.length)msg.push(['w',`A part is ${lay.tooBig[0].map(Math.ceil).join(' × ')} mm, larger than your printer bed.`]);
+    const thin=[0,1,2,3].reduce((n,k)=>n+thinSpots(m,k).length,0);if(thin)msg.push(['w',`${thin} thin spots. See the red marks in the Box step.`]);
+    if(!p.sideline&&!p.topline)msg.push(['w','Side and upper lines are off: only the base holds the walls. Handle gently. Undo brings the lines back.']);
+    if(score.match<90)msg.push(['w','The printed shadow differs noticeably from your design.']);
+    msg.push(['o','Print fit-test.stl from the ZIP first.']);
+    $('info').textContent=`Printed shadow: ${score.match.toFixed(0)}% match. Blue (extra) ${score.blue.toFixed(1)}%, pink (missing) ${score.pink.toFixed(1)}%. Grey is the box.`}
+  else $('flat').hidden=true;
+  const d=document.createElement('div');d.className='tools';d.style.justifyContent='center';
+  const least=!p.sideline&&!p.topline&&!p.topframe&&p.bridge<=1&&p.cell<=.4,off=msg.some(a=>a[0]=='e')?'disabled':'';
+  d.innerHTML=(least?'':'<button data-x="blue">Reduce blue</button>')+`<button class="primary" data-x="assembled" ${off}>Assembled STL</button><button class="primary" data-x="parts" ${off}>Separate parts ZIP</button>`;$('info').append(d)}
+ say(msg);persist()}
+const project=()=>JSON.stringify({version:5,p:{...p,S:p.S/10},image:src,step,font:fontSrc});
+// If a large font fills browser storage, keep everything else
+function persist(){try{localStorage.setItem('ira',project())}catch{try{localStorage.setItem('ira',JSON.stringify({...JSON.parse(project()),font:null}))}catch{}}remember()}
+// Undo history: field values plus the picture and font
+function remember(){if(grab||busy)return;const v=JSON.stringify(F.filter(d=>d[3]!=='file'&&d[3]!=='button').map(([k,,,d])=>[k,typeof d=='boolean'?$(k).checked:$(k).value])),last=past[at];
+ if(!last||last.v!==v||last.src!==src||last.font!==fontSrc){past.length=at+1;past.push({v,src,font:fontSrc});if(past.length>60)past.shift();at=past.length-1}
+ $('undo').disabled=at<=0;$('redo').disabled=at>=past.length-1}
+function travel(d){const s=past[at+d];if(!s||busy)return;clearTimeout(timer);at+=d;busy=true;for(const [k,v] of JSON.parse(s.v))setField(k,v);
+ loadFont(s.font,()=>setImg(s.src,()=>{busy=false;show()}))}
+function loadFont(data,then){if(data===fontSrc)return then();if(!data){fontSrc=fontName=null;rk=0;return then()}const name='user'+(++fontNo);
+ new FontFace(name,`url(${data})`).load().then(f=>{document.fonts.add(f);fontSrc=data;fontName=name;rk=0;then()},()=>{busy=false;say([['e','That file is not a usable font.']])})}
+function dl(name,data){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+// Least extra shadow: no edge lines (so no top frame), thinner bridges, finer cuts
+function reduceBlue(){for(const [k,v] of [['sideline',false],['topline',false],['topframe',false],['bridge',1],['cell',.4]])setField(k,v);show()}
+// Uncompressed ZIP
+function zip(files){const table=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0}),crc=b=>{let c=~0;for(const x of b)c=table[(c^x)&255]^(c>>>8);return ~c>>>0},out=[],dir=[];let at=0;
+ const rec=(size,fields)=>{const b=new Uint8Array(size),v=new DataView(b.buffer);for(const [o,n,x] of fields)v[n==4?'setUint32':'setUint16'](o,x,true);return b};
+ for(const [name,data] of files){const id=new TextEncoder().encode(name),c=crc(data),n=data.length;
+  const head=rec(30,[[0,4,0x04034b50],[4,2,20],[12,2,33],[14,4,c],[18,4,n],[22,4,n],[26,2,id.length]]);
+  dir.push(rec(46,[[0,4,0x02014b50],[4,2,20],[6,2,20],[14,2,33],[16,4,c],[20,4,n],[24,4,n],[28,2,id.length],[42,4,at]]),id);
+  out.push(head,id,data);at+=30+id.length+n}
+ const size=dir.reduce((s,b)=>s+b.length,0);
+ return new Blob([...out,...dir,rec(22,[[0,4,0x06054b50],[8,2,files.length],[10,2,files.length],[12,4,size],[16,4,at]])])}
+function stlBytes(T){const b=new DataView(new ArrayBuffer(84+50*T.length));b.setUint32(80,T.length,true);T.forEach((t,n)=>t.flat().forEach((v,i)=>b.setFloat32(96+n*50+i*4,v,true)));return new Uint8Array(b.buffer)}
+// Each part on its own, lying flat the way it should be printed
+function partFiles(){const F=frames(p),list=['right','left','top','bottom'].map((n,k)=>['wall-'+n,wallTris(m,p,k)]);
+ list.push(['base',F.base],['led-pole',flip(F.pole)]);if(F.lid)list.push(['battery-cap',flip(F.lid)]);if(F.cap)list.push(['top-frame',flip(F.cap)]);
+ const files=list.map(([n,T])=>[n+'.stl',stlBytes(pack([T],p.bed,p.bedh).parts[0])]);files.push(['fit-test.stl',stlBytes(coupon(p).parts.flat())]);return files}
+function download(k){if(k=='blue')return reduceBlue();
+ if(k=='parts')return dl('ira-parts.zip',zip(partFiles()));
+ const back=derive(p).f;dl('ira-assembled.stl',stlBytes(assembled(m,p).flatMap(o=>o.T).map(t=>t.map(([x,y,z])=>[x,y,z+back]))))}
+function go(s){step=s;line=null;show();scrollTo(0,0)}
+function setImg(s,then){if(!s){src=img=null;rk=0;return then()}const i=new Image();i.onload=()=>{src=s;img=i;rk=0;then()};i.onerror=()=>say([['e','That file is not a readable image.']]);i.src=s}
+function upload(file){if(!file)return;const r=new FileReader();r.onload=()=>{const i=new Image();i.onload=()=>{const k=Math.min(1,1200/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.max(1,Math.round((i.width||600)*k));c.height=Math.max(1,Math.round((i.height||600)*k));const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(i,0,0,c.width,c.height);if($('source').value=='text')$('source').value='both';setImg(c.toDataURL('image/png'),show)};i.onerror=()=>say([['e','That file is not a readable image.']]);i.src=r.result};r.readAsDataURL(file)}
+// Also opens projects saved by earlier versions
+function restore(t){const j=JSON.parse(t);if(!j.p)throw 1;const v={...j.p};
+ if(j.version<4){const mm=v.S||300;v.S=mm/10;v.sx=(v.sx||0)/mm*100;v.sy=(v.sy||0)/mm*100;v.auto=j.room?.rauto??false;if(v.mode=='keep')v.mode='bridge';Object.assign(v,j.room&&{rx:j.room.rx,ry:j.room.ry,rw:j.room.rw,rh:j.room.rh});step=1}
+ else step=j.step||1;
+ if(j.version<5){v.auto=true;if(v.cell==.6)v.cell=.5}
+ F.forEach(d=>d[3]!=='file'&&d[3]!=='button'&&setField(d[0],d[3]));for(const k in v)setField(k,v[k]);loadFont(j.font||null,()=>setImg(j.image,show))}
+const later=()=>{clearTimeout(timer);timer=setTimeout(show,250)};
+$('fields').oninput=e=>{if(e.target.type!='file')later()};
+$('fontfile').onchange=e=>{const f=e.target.files[0];e.stopPropagation();if(!f)return;const r=new FileReader();r.onload=()=>loadFont(r.result,show);r.readAsDataURL(f)};
+$('fit_').onclick=fitImage;$('undo').onclick=()=>travel(-1);$('redo').onclick=()=>travel(1);
+addEventListener('keydown',e=>{if(!(e.ctrlKey||e.metaKey)||/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))return;const k=e.key.toLowerCase();if(k=='z'){e.preventDefault();travel(e.shiftKey?1:-1)}else if(k=='y'){e.preventDefault();travel(1)}});
+// Drag text or image straight on the design
+const spot=e=>{const b=$('flat').getBoundingClientRect();return [((e.clientX-b.left)/b.width-.5)*100,(.5-(e.clientY-b.top)/b.height)*100]};
+$('flat').onpointerdown=e=>{if(step!=1)return;read();const [x,y]=spot(e),hit=[...hits].reverse().find(t=>Math.abs(x-t.x)<=t.w&&Math.abs(y-t.y)<=t.h),keys=hit?[hit.kx,hit.ky]:p.source!='text'?['sx','sy']:null;
+ if(!keys)return;grab={keys,dx:x-p[keys[0]],dy:y-p[keys[1]]};$('flat').setPointerCapture(e.pointerId)};
+let frame=0;$('flat').onpointermove=e=>{if(!grab?.keys)return;const [x,y]=spot(e),lim=v=>Math.max(-60,Math.min(60,Math.round(v)));setField(grab.keys[0],lim(x-grab.dx));setField(grab.keys[1],lim(y-grab.dy));frame||=requestAnimationFrame(()=>{frame=0;show()})};
+$('flat').onpointerup=$('flat').onpointercancel=()=>{if(grab?.keys){grab=null;show()}};
+const HOLDERS={'3aaa':[52,36,14],'3aa':[63,48,18],'18650':[77,21,19]};
+$('batt').addEventListener('change',()=>{const h=HOLDERS[$('batt').value];if(h)['bl','bw','bh'].forEach((k,i)=>setField(k,h[i]));later()});
+$('fields').onchange=e=>e.target.id=='file'?upload(e.target.files[0]):later();
+$('flat').ondragover=e=>e.preventDefault();$('flat').ondrop=e=>{e.preventDefault();upload(e.dataTransfer.files[0])};
+$('nav').onclick=e=>e.target.dataset.go&&go(+e.target.dataset.go);
+$('info').onclick=e=>e.target.dataset.x&&download(e.target.dataset.x);
+$('back').onclick=()=>go(step-1);$('next').onclick=()=>go(step+1);
+$('save').onclick=()=>{read();dl('ira-project.json',project())};
+$('reset').onclick=()=>{F.forEach(([k,s,,v])=>{if(s!=step)return;if(v==='button')return;if(k=='fontfile'){$(k).value='';fontSrc=fontName=null;rk=0}else if(v==='file'){$(k).value='';src=img=null;rk=0}else setField(k,v)});show()};
+$('load').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{restore(r.result)}catch{say([['e','That is not a saved project file.']])}};r.readAsText(f);e.target.value=''};
+const resize=k=>{$('S').value=Math.max(10,Math.min(500,Math.round((+$('S').value||30)*k)));later()};
+$('big').onclick=()=>resize(1.1);$('small').onclick=()=>resize(1/1.1);
+$('lamp').onclick=()=>{lamp=!lamp;$('lamp').setAttribute('aria-pressed',lamp);$('lamp').textContent=lamp?'Light on':'Light off';drawWall()};
+$('tape').onclick=()=>{tape=!tape;line=null;$('tape').setAttribute('aria-pressed',tape);show()};
+const wallPoint=e=>{const b=$('wall').getBoundingClientRect(),{s,ox,oy,ww,wh}=wallMap(),lim=(v,max)=>Math.max(0,Math.min(max,v));return [lim((e.clientX-b.left-ox)/s,ww),lim(wh-(e.clientY-b.top-oy)/s,wh)]};
+$('wall').onpointerdown=e=>{const q=wallPoint(e);if(tape){line=[q,q];grab='tape'}else if(Math.max(Math.abs(q[0]-p.rx),Math.abs(q[1]-p.ry))<=Math.max(p.S/20,8))grab=[q[0]-p.rx,q[1]-p.ry];else return;$('wall').setPointerCapture(e.pointerId);drawWall()};
+$('wall').onpointermove=e=>{if(!grab)return;const q=wallPoint(e);if(grab=='tape')line[1]=q;else{p.rx=Math.round(q[0]-grab[0]);p.ry=Math.round(q[1]-grab[1]);setField('rx',p.rx);setField('ry',p.ry)}drawWall()};
+$('wall').onpointerup=$('wall').onpointercancel=()=>{if(grab){grab=null;show()}};
+$('explode').oninput=draw;$('view').onwheel=e=>{e.preventDefault();zoom=Math.max(.4,Math.min(4,zoom*(e.deltaY<0?1.1:.9)));draw()};
+let drag;$('view').onpointerdown=e=>{drag=[e.clientX,e.clientY];$('view').setPointerCapture(e.pointerId)};$('view').onpointerup=$('view').onpointercancel=()=>drag=null;
+$('view').onpointermove=e=>{if(!drag)return;yaw+=(e.clientX-drag[0])/100;pitch+=(e.clientY-drag[1])/100;drag=[e.clientX,e.clientY];draw()};
+addEventListener('resize',()=>step==2&&drawWall());
+try{const t=localStorage.getItem('ira');t?restore(t):show()}catch{show()}
+</script>
